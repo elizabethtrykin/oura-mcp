@@ -1,34 +1,42 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import { dirname, join } from 'path';
+import { config as dotenvConfig } from 'dotenv';
+
+// Load .env so OURA_PERSONAL_ACCESS_TOKEN is available to the spawned server.
+dotenvConfig();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-describe('OuraProvider', () => {
+// These are integration tests that spawn the real server and hit the live Oura
+// API. Without a token the server can't start, so skip them instead of failing.
+const hasToken = Boolean(process.env.OURA_PERSONAL_ACCESS_TOKEN);
+const describeWithToken = hasToken ? describe : describe.skip;
+
+if (!hasToken) {
+  console.warn(
+    'Skipping OuraProvider integration tests: OURA_PERSONAL_ACCESS_TOKEN is not set (add it to .env).'
+  );
+}
+
+describeWithToken('OuraProvider', () => {
   let client: Client;
-  let serverProcess: any;
   let transport: StdioClientTransport;
 
   beforeAll(async () => {
-    // Start the server process
     const serverPath = join(__dirname, '../../build/index.js');
-    serverProcess = spawn('node', [serverPath], {
-      env: {
-        ...process.env,
-        OURA_PERSONAL_ACCESS_TOKEN: process.env.OURA_PERSONAL_ACCESS_TOKEN,
-      },
-    });
 
-    // Create MCP client
+    // The transport spawns the server itself; forward the current environment
+    // (including the token loaded from .env above) so the server can start.
     transport = new StdioClientTransport({
       command: 'node',
       args: [serverPath],
       env: {
+        ...(process.env as Record<string, string>),
         OURA_PERSONAL_ACCESS_TOKEN: process.env.OURA_PERSONAL_ACCESS_TOKEN ?? '',
-      }
+      },
     });
 
     client = new Client(
@@ -37,10 +45,7 @@ describe('OuraProvider', () => {
         version: '1.0.0',
       },
       {
-        capabilities: {
-          resources: {},
-          tools: {},
-        },
+        capabilities: {},
       }
     );
 
@@ -49,15 +54,12 @@ describe('OuraProvider', () => {
 
   afterAll(async () => {
     if (transport) {
-      await (transport as any).stop();
-    }
-    if (serverProcess) {
-      serverProcess.kill();
+      await transport.close();
     }
   });
 
   it('should list available resources', async () => {
-    const resources = await client.listResources();
+    const { resources } = await client.listResources();
     expect(resources).toContainEqual(
       expect.objectContaining({
         name: 'personal_info',
@@ -66,10 +68,10 @@ describe('OuraProvider', () => {
   });
 
   it('should list available tools', async () => {
-    const tools = await client.listTools();
+    const { tools } = await client.listTools();
     expect(tools).toContainEqual(
       expect.objectContaining({
-        name: 'get_sleep_data',
+        name: 'get_sleep',
       })
     );
   });
@@ -83,7 +85,7 @@ describe('OuraProvider', () => {
 
   it('should get sleep data', async () => {
     const result = await client.callTool({
-      name: 'get_sleep_data',
+      name: 'get_sleep',
       arguments: {
         startDate: '2024-03-14',
         endDate: '2024-03-15',
